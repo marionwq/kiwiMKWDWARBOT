@@ -108,3 +108,4 @@ dmypy.json
 cython_debug/
 
 serviceAccountKey.json
+war_summary.png
