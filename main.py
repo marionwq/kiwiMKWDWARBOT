@@ -17,9 +17,10 @@ import firebase_admin
 from firebase_admin import credentials
 from firebase_admin import db
 import sqlite3
+import math
+from functools import lru_cache
 
-
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 import threading
 import base64
 import asyncio
@@ -113,7 +114,21 @@ track_names = {
     "KB": "Koopa Beach 1 (SNES) - rKB1",
     "VL1": "Vanilla Lake 1 (SNES) - rVL1",
     "VL": "Vanilla Lake 1 (SNES) - rVL1",
-    "RVL": "Vanilla Lake 1 (SNES) - rVL1"
+    "RVL": "Vanilla Lake 1 (SNES) - rVL1",
+
+    "MBC2": "Mario Bros. Circuit 2 - MBC2",
+    "SSS2": "Salty Salty Speedway 2 - SSS2",
+    "RDKP2": "DK Pass 2 (DS) - rDKP2",
+    "DKP2": "DK Pass 2 (DS) - rDKP2",
+    "RKTB2": "Koopa Troopa Beach 2 (SNES) - rKTB2",
+    "KTB2": "Koopa Troopa Beach 2 (SNES) - rKTB2",
+    "RWS2": "Wario Stadium 2 (N64) (Reverse) - rWS2",
+    "RAF2": "Airship Fortress 2 (DS) - rAF2",
+    "AF2": "Airship Fortress 2 (DS) - rAF2",
+    "RSGB2": "Shy Guy Bazaar 2 (3DS) - rSGB2",
+    "SGB2": "Shy Guy Bazaar 2 (3DS) - rSGB2",
+    "RDH2": "Desert Hills 2 (DS) (Reverse) - rDH2",
+    "DH2": "Desert Hills 2 (DS) (Reverse) - rDH2"
 }
 
 emojis = {
@@ -184,7 +199,23 @@ emojis = {
     "RVL1": "<:rVL1:1550561123764281484>",
     "VL1": "<:rVL1:1550561123764281484>",
     "RVL": "<:rVL1:1550561123764281484>",
-    "VL": "<:rVL1:1550561123764281484>"
+    "VL": "<:rVL1:1550561123764281484>",
+
+    "MBC2": "<:rMBC2:1575576567273365524>",
+    "SSS2": "<:rSSS2:1575576703277731951>",
+    "RDKP2": "<:rDKP2:1575577747672141928>",
+    "DKP2": "<:rDKP2:1575577747672141928>",
+    "RKTB2": "<:rKTB2:1575576630946955374>",
+    "KTB2": "<:rKTB2:1575576630946955374>",
+    "RWS2": "<:rWS2:1575576732575080559>",
+    "RAF2": "<:rAF2:1575576676316745808>",
+    "AF2": "<:rAF2:1575576676316745808>",
+    "RSGB2": "<:rSGB2:1575576766657986702>",
+    "SGB2": "<:rSGB2:1575576766657986702>",
+    "RDH2": "<:rDH2:1575576599351398451>",
+    "DH2": "<:rDH2:1575576599351398451>"
+
+
 }
 
 DB_PATH = "stats.db"
@@ -243,7 +274,12 @@ def normalize_track_tag(track_tag):
         "KB": "RKB1",
         "RVL": "RVL1",
         "VL1": "RVL1",
-        "VL": "RVL1"
+        "VL": "RVL1",
+        "RSGB2": "SGB2",
+        "RDKP2": "DKP2",
+        "RKTB2": "KTB2",
+        "RAF2": "AF2",
+        "RDH2": "DH2"
 
 }
 
@@ -624,6 +660,266 @@ async def obs(ctx):
     url = f"{public_url}/index.html?server={guild_id}"
     await ctx.send(f"Overlay URL: {url}")
 
+def get_graph_font(size, bold=False):
+    fonts = [
+        "C:/Windows/Fonts/arialbd.ttf" if bold
+        else "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        if bold else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    ]
+
+    for path in fonts:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+
+    return ImageFont.load_default()
+
+
+
+CONFIG = {
+    "team": "ΔΩ",
+    "opponent": "βλ",
+    "scores": [
+        4,
+        24,
+        64,
+        40,
+        24,
+        -16,
+        -56,
+        -46,
+        -18,
+        -2,
+        -6,
+        2
+    ],
+    "team_color": "#ff415a",
+    "opp_color": "#4294ff",
+    "line": "#f5f8ff",
+    "panel": "#0a1a14",
+    "panel_center_op": 0.53,
+    "panel_edge_op": 1,
+    "panel_follow_bg": True,
+    "opacity": 0.69,
+    "fade": 1,
+    "line_width": 4,
+    "blur": 0,
+    "darkness": 0.22,
+    "show_values": True,
+    "show_grid": True,
+    "show_race": True,
+    "font_paths": [
+        "Splatoon2.otf"
+    ],
+    "offsets": {
+        "chart": [
+            0,
+            0
+        ],
+        "title": [
+            0,
+            0
+        ],
+        "subtitle": [
+            0,
+            0
+        ],
+        "final": [
+            50,
+            0
+        ],
+        "finalLabel": [
+            50,
+            0
+        ],
+        "races": [
+            0,
+            0
+        ],
+        "raceLabel": [
+            0,
+            0
+        ]
+    }
+}
+
+FALLBACK_FONTS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+MUTED = "#8296b4"
+TEXT = "#f5f8ff"
+
+
+@lru_cache(maxsize=None)
+def font(size):
+    for path in CONFIG["font_paths"] + FALLBACK_FONTS:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def fmt(n):
+    s = str(int(n)) if float(n).is_integer() else str(n)
+    return ("+" + s) if n > 0 else s
+
+
+def create_war_graph(team_tag, opp_tag, diff, bg_img):
+    c = CONFIG
+    W, H = 1200, 675
+    TEAM, OPP, LINE = c["team_color"], c["opp_color"], c["line"]
+    t1 = team_tag or c["team"]
+    t2 = opp_tag or c["opponent"]
+    scores = diff if diff else c["scores"]
+    base = bytes.fromhex(c["panel"].lstrip("#"))
+    panel_rgb = (base[0], base[1], base[2])
+
+    def o(name):
+        return c["offsets"].get(name, [0, 0])
+
+    if bg_img is not None:
+        bg = bg_img.convert("RGB")
+        scale = max(W / bg.width, H / bg.height)
+        bg = bg.resize((math.ceil(bg.width * scale), math.ceil(bg.height * scale)), Image.Resampling.LANCZOS)
+        ox, oy = (bg.width - W) // 2, (bg.height - H) // 2
+        bg = bg.crop((ox, oy, ox + W, oy + H))
+        if c["panel_follow_bg"]:
+            avg = bg.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+            panel_rgb = tuple(int(panel_rgb[k] * 0.7 + avg[k] * 0.3) for k in range(3))
+        img = bg.filter(ImageFilter.GaussianBlur(c["blur"])).convert("RGBA")
+    else:
+        img = Image.new("RGBA", (W, H))
+        g = ImageDraw.Draw(img)
+        for yy in range(H):
+            t = yy / (H - 1)
+            g.line((0, yy, W, yy), fill=(int(18 + (7 - 18) * t), int(38 + (17 - 38) * t), int(29 + (12 - 29) * t), 255))
+    img.alpha_composite(Image.new("RGBA", (W, H), (3, 14, 10, int(255 * c["darkness"]))))
+
+    def overlay(fn):
+        nonlocal img
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        fn(ImageDraw.Draw(layer))
+        img = Image.alpha_composite(img, layer)
+
+    def text(xy, s, size, fill, anchor="ls"):
+        ImageDraw.Draw(img).text(xy, s, font=font(size), fill=fill, anchor=anchor)
+
+    pw, ph = 1170, 645
+    c_op, e_op = c["panel_center_op"], c["panel_edge_op"]
+    gx, gy = 300, 168
+    grad_small = Image.new("L", (gx, gy))
+    px_data = [
+        int(255 * (c_op + (e_op - c_op) * min(1.0, math.hypot((x - gx / 2) / (gx / 2), (y - gy / 2) / (gy / 2)) / 1.25)))
+        for y in range(gy)
+        for x in range(gx)
+    ]
+    grad_small.putdata(px_data)
+    grad_alpha = grad_small.resize((pw, ph), Image.Resampling.BILINEAR)
+
+    round_mask = Image.new("L", (pw, ph), 0)
+    ImageDraw.Draw(round_mask).rounded_rectangle((0, 0, pw - 1, ph - 1), radius=25, fill=255)
+    final_alpha = ImageChops.multiply(grad_alpha, round_mask)
+
+    panel_layer = Image.new("RGBA", (pw, ph), (*panel_rgb, 255))
+    panel_layer.putalpha(final_alpha)
+    img.alpha_composite(panel_layer, (15, 15))
+    overlay(lambda g: g.rounded_rectangle((15, 15, W - 15, H - 15), radius=25, outline=(100, 130, 170, 128), width=2))
+
+    dx, dy = o("title")
+    tw = ImageDraw.Draw(img).textlength(t1, font=font(52))
+    text((60 + dx, 83 + dy), t1, 52, TEAM)
+    text((75 + tw + dx, 79 + dy), "vs", 27, TEXT)
+    text((120 + tw + dx, 83 + dy), t2, 52, OPP)
+    dx, dy = o("subtitle")
+    text((62 + dx, 125 + dy), "WAR PERFORMANCE", 17, MUTED)
+    final = scores[-1]
+    dx, dy = o("final")
+    text((1090 + dx, 88 + dy), fmt(final), 65, TEAM if final > 0 else OPP if final < 0 else TEXT, "rs")
+    dx, dy = o("finalLabel")
+    text((1090 + dx, 125 + dy), "FINAL GAP", 16, MUTED, "rs")
+
+    cdx, cdy = o("chart")
+    L, R, T, B = 110 + cdx, 1125 + cdx, 185 + cdy, 525 + cdy
+    m = max([abs(n) for n in scores] + [20])
+    limit = max(20, math.ceil(m / 20) * 20 + 10)
+
+    def point(i, n):
+        return (int(L + i * (R - L) / max(1, len(scores) - 1)), int(B - (n + limit) / (2 * limit) * (B - T)))
+
+    pts = [point(i, n) for i, n in enumerate(scores)]
+    zero = point(0, 0)[1]
+    levels = [-limit, -limit // 2, 0, limit // 2, limit]
+
+    if c["show_grid"]:
+        def grid(g):
+            for n in levels:
+                yy = point(0, n)[1]
+                if n == 0:
+                    g.line((L, yy, R, yy), fill=(245, 248, 255, 230), width=2)
+                else:
+                    x = L
+                    while x < R:
+                        g.line((x, yy, min(x + 7, R), yy), fill=(110, 135, 165, 89), width=1)
+                        x += 14
+            for xx, _ in pts:
+                y = T
+                while y < B:
+                    g.line((xx, y, xx, min(y + 7, B)), fill=(110, 135, 165, 77), width=1)
+                    y += 15
+        overlay(grid)
+        for n in levels:
+            text((L - 20, point(0, n)[1] + 5), "0" if n == 0 else fmt(n), 16, MUTED, "rs")
+
+    shapes = {"pos": Image.new("L", (W, H), 0), "neg": Image.new("L", (W, H), 0)}
+    draws = {k: ImageDraw.Draw(s) for k, s in shapes.items()}
+
+    def add(poly, positive):
+        draws["pos" if positive else "neg"].polygon(poly, fill=255)
+
+    for i in range(len(scores) - 1):
+        a, b = pts[i], pts[i + 1]
+        va, vb = scores[i], scores[i + 1]
+        if va * vb < 0:
+            cx = int(a[0] + (0 - va) / (vb - va) * (b[0] - a[0]))
+            add([a, (cx, zero), (a[0], zero)], va > 0)
+            add([(cx, zero), b, (b[0], zero)], vb > 0)
+        else:
+            add([a, b, (b[0], zero), (a[0], zero)], va >= 0 and vb >= 0)
+
+    def gradient_mask(shape, y_far):
+        span = (y_far - zero) or -1
+        col = Image.new("L", (1, H))
+        for yy in range(H):
+            t = min(1, max(0, (yy - zero) / span))
+            col.putpixel((0, yy), int(255 * c["opacity"] * (1 - c["fade"] * (1 - t))))
+        return ImageChops.multiply(shape, col.resize((W, H)))
+
+    for key, color, y_far in [("pos", TEAM, min([zero] + [p[1] for p in pts])), ("neg", OPP, max([zero] + [p[1] for p in pts]))]:
+        layer = Image.new("RGBA", (W, H), color)
+        layer.putalpha(gradient_mask(shapes[key], y_far))
+        img = Image.alpha_composite(img, layer)
+
+    ImageDraw.Draw(img).line(pts, fill=LINE, width=c["line_width"], joint="curve")
+    for i, (xx, yy) in enumerate(pts):
+        ImageDraw.Draw(img).ellipse((xx - 7, yy - 7, xx + 7, yy + 7), fill=LINE)
+        if c["show_values"]:
+            col = TEAM if scores[i] > 0 else OPP if scores[i] < 0 else "#ffffff"
+            text((xx, yy - 19 if scores[i] >= 0 else yy + 28), fmt(scores[i]), 17, col, "ms")
+
+    if c["show_race"]:
+        rdx, rdy = o("races")
+        cps = [(int(110 + i * (1125 - 110) / max(1, len(scores) - 1)) + rdx, 575 + rdy) for i in range(len(scores))]
+        overlay(lambda g: [g.ellipse((px - 21, py - 21, px + 21, py + 21), outline=(120, 145, 175, 204), width=2) for px, py in cps])
+        for i, (px, py) in enumerate(cps):
+            text((px, py), str(i + 1), 17, TEXT, "mm")
+    dx, dy = o("raceLabel")
+    text((75 + dx, 625 + dy), "RACE PROGRESSION", 16, MUTED)
+    return img.convert("RGB")
 
 
 @bot.command(name="endwar", aliases=["ew"])
@@ -659,59 +955,36 @@ async def endwar(ctx):
     diff = [t - o for t, o in zip(team_cum, opp_cum)]
     races = list(range(1, len(team_scores)+1))
 
-    fig, ax = plt.subplots(figsize=(6,3))
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-    ax.set_facecolor("none")
-    fig.patch.set_alpha(0)
-
-    min_diff = int(min(diff))
-    max_diff = int(max(diff))
-    mid_low  = int((min_diff + 0) / 2) if min_diff < -20 else 0
-    mid_high = int((max_diff + 0) / 2) if max_diff > 20 else 0
-    yticks = sorted(set([min_diff, mid_low, 0, mid_high, max_diff]))
-    ax.set_yticks(yticks)
-    ax.xaxis.set_major_locator(mticker.MaxNLocator(integer=True))
-
-    ax.text(0.41, 1.05, team_tag, color="#424242", fontsize="32", fontweight="bold",
-            ha='right', transform=ax.transAxes)
-    ax.text(0.51, 1.05, opp_tag, color="#424242", fontsize="32", fontweight="bold",
-            ha='left', transform=ax.transAxes)
-    ax.text(0.46, 1.05, "vs", color="#424242", fontsize="18", fontweight="bold",
-            ha='center', transform=ax.transAxes)
-
-    ax.axhline(0, color='black', linewidth=1)
-    
-    if max_diff < 20 or min_diff > -20:
-        yticks = [y for y in yticks if y != 0]
-        ax.set_yticks(yticks)
-
-    ax.plot(races, diff, linewidth=2, color="red")
-    ax.tick_params(axis='both', which='both', length=0)
-    ax.grid(axis='y')
-
-    buf = io.BytesIO()
-    plt.savefig(buf, format="PNG", bbox_inches='tight', transparent=True)
-    plt.close(fig)
-    buf.seek(0)
-
-    graph_img = Image.open(buf).convert("RGBA")
-    bg_resized = bg_img.resize(graph_img.size)
-    final_img = Image.alpha_composite(bg_resized, graph_img)
+    graph_img = create_war_graph(
+        team_tag,
+        opp_tag,
+        diff,
+        bg_img
+    )
 
     final_buf = io.BytesIO()
-    final_img.save(final_buf, format="PNG")
+    graph_img.save(final_buf, format="PNG")
     final_buf.seek(0)
 
+    # Invio Discord
     if summary_messages.get(guild_id):
         try:
             await summary_messages[guild_id].delete()
         except discord.NotFound:
             pass
+
     summary_messages[guild_id] = None
-    
+
     embed.set_image(url="attachment://war_summary.png")
-    await ctx.send(embed=embed, file=discord.File(final_buf, filename="war_summary.png"))
+
+    await ctx.send(
+        embed=embed,
+        file=discord.File(
+            final_buf,
+            filename="war_summary.png"
+        )
+    )
+
 
 @bot.command()
 async def back(ctx):
