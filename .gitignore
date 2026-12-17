@@ -109,3 +109,4 @@ cython_debug/
 
 serviceAccountKey.json
 war_summary.png
+planning_auto.json

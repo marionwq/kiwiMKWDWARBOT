@@ -1,16 +1,13 @@
 import discord
-from discord import state
+from discord import app_commands
+from typing import Literal, Optional
 from discord.ext import commands
-from flask import Flask, ctx, send_file, request, make_response
+from flask import Flask, send_file, request, make_response
 import os
-from threading import Thread
 from dotenv import load_dotenv
 import re
 import json
-import random
 import io
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
 import matplotlib
 import time
 import firebase_admin
@@ -22,15 +19,18 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 import threading
-import base64
 import asyncio
-import sys 
 import traceback
 
 app = Flask(__name__)
 intents = discord.Intents.default()
 intents.message_content = True
-bot = commands.Bot(command_prefix='!', intents=intents)
+bot = commands.Bot(command_prefix=commands.when_mentioned, intents=intents)
+
+@bot.event
+async def setup_hook():
+    await bot.tree.sync()
+
 ERROR_CHANNEL_ID = 1412586731026251826  
 overlay_cache = {}
 matplotlib.rcParams["text.usetex"] = False
@@ -122,13 +122,13 @@ track_names = {
     "DKP2": "DK Pass 2 (DS) - rDKP2",
     "RKTB2": "Koopa Troopa Beach 2 (SNES) - rKTB2",
     "KTB2": "Koopa Troopa Beach 2 (SNES) - rKTB2",
-    "RWS2": "Wario Stadium 2 (N64) (Reverse) - rWS2",
+    "RWS2": "Wario Stadium 2 (N64) - rWS2",
     "RAF2": "Airship Fortress 2 (DS) - rAF2",
     "AF2": "Airship Fortress 2 (DS) - rAF2",
     "RSGB2": "Shy Guy Bazaar 2 (3DS) - rSGB2",
     "SGB2": "Shy Guy Bazaar 2 (3DS) - rSGB2",
-    "RDH2": "Desert Hills 2 (DS) (Reverse) - rDH2",
-    "DH2": "Desert Hills 2 (DS) (Reverse) - rDH2"
+    "RDH2": "Desert Hills 2 (DS) - rDH2",
+    "DH2": "Desert Hills 2 (DS) - rDH2"
 }
 
 emojis = {
@@ -285,6 +285,39 @@ def normalize_track_tag(track_tag):
 
     return aliases.get(track_tag.upper(), track_tag.upper())
 
+OLD_COMMANDS = {
+    "warstart": "warstart", "ws": "warstart",
+    "addpenalty": "addpenalty", "ap": "addpenalty",
+    "removepenalty": "removepenalty", "rp": "removepenalty",
+    "setchannel": "setchannel", "sc": "setchannel",
+    "obs": "obs",
+    "endwar": "endwar", "ew": "endwar",
+    "back": "back",
+    "serverlist": "serverlist",
+    "editrace": "editrace", "er": "editrace",
+    "trackstats": "trackstats", "ts": "trackstats",
+}
+
+
+async def warn_old_command(message):
+    words = message.content.split()
+    if not words or not words[0].startswith("!"):
+        return False
+
+    old_name = words[0][1:].lower()
+    new_name = OLD_COMMANDS.get(old_name)
+    if new_name is None:
+        return False
+
+    try:
+        await message.reply(
+            f"`!{old_name}` is no longer supported. Use `/{new_name}` instead.\n"
+            "-# To keep up to date with every Kiwi Bot update, please join: "
+            "<https://discord.gg/9cWJ7958sX>",
+            mention_author=False)
+    except discord.Forbidden:
+        pass
+    return True
 
 def save_track_performance(guild_id, track_tag, diff, placements):
     track_tag = normalize_track_tag(track_tag)
@@ -413,10 +446,15 @@ async def send_error_to_channel(error_text: str):
         else:
             await channel.send(f"```py\n{error_text}\n```")
 
-@bot.event
-async def on_command_error(ctx, error):
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error):
     error_text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
     await send_error_to_channel(error_text)
+    msg = "Internal error."
+    if interaction.response.is_done():
+        await interaction.followup.send(msg, ephemeral=True)
+    else:
+        await interaction.response.send_message(msg, ephemeral=True)
 
 @bot.event
 async def on_error(event, *args, **kwargs):
@@ -454,11 +492,6 @@ except RuntimeError:
 
 loop.set_exception_handler(handle_exception)
 
-@bot.command()
-async def crash(ctx):
-    1 / 0 
-
-
 def get_war_state(guild_id):
     if guild_id not in war_states:
         war_states[guild_id] = {
@@ -491,7 +524,7 @@ def load_war_states():
     if os.path.exists("state.json"):
         try:
             with open("state.json", "r") as f:
-                war_states = json.load(f)
+                war_states = {int(k): v for k, v in json.load(f).items()}
         except Exception:
             war_states = {}
 
@@ -598,12 +631,14 @@ def get_embed_color(diff):
 
     return discord.Color.from_rgb(red, green, blue)
 
-@bot.command(name="warstart", aliases=["ws"])
-async def warstart(ctx, our_team_tag: str = None, opponent_team_tag: str = None):
-    if not our_team_tag or not opponent_team_tag:
-        await ctx.send("Use: !warstart <your_tag> <opponent_tag>")
+@bot.tree.command(name="warstart", description="Start a war")
+@app_commands.guild_only()
+@app_commands.describe(team_tag="Your tag", opponent_tag="Opponent tag")
+async def warstart(interaction: discord.Interaction, team_tag: str, opponent_tag: str):
+    if not team_tag or not opponent_tag:
+        await interaction.response.send_message("Use: /warstart <your_tag> <opponent_tag>", ephemeral=True)
         return
-    state = get_war_state(ctx.guild.id)
+    state = get_war_state(interaction.guild.id)
     state.update({
         'current_race': 1,
         'team_scores': [],
@@ -611,54 +646,55 @@ async def warstart(ctx, our_team_tag: str = None, opponent_team_tag: str = None)
         'results': [],
         'war_active': True,
         'current_track': None,
-        'team_tag': our_team_tag,
-        'opponent_tag': opponent_team_tag,
-        'channel_id': ctx.channel.id,
+        'team_tag': team_tag,
+        'opponent_tag': opponent_tag,
+        'channel_id': interaction.channel.id,
         'penalties': {'team': 0, 'opponent': 0},
         'tracks': []
     })
-    summary_messages[ctx.guild.id] = None
-    db.reference(f'/server/{ctx.guild.id}').delete()
+    summary_messages[interaction.guild.id] = None
+    db.reference(f'/server/{interaction.guild.id}').delete()
     save_war_state()
-    await ctx.send(f"War started: `{our_team_tag}` vs `{opponent_team_tag}` in {ctx.channel.mention}!")
+    await interaction.response.send_message(f"War started: `{team_tag}` vs `{opponent_tag}` in {interaction.channel.mention}!")
 
-@bot.command(name="addpenalty", aliases=["ap"])
-async def addpenalty(ctx, team_tag: str, amount: int):
-    state = get_war_state(ctx.guild.id)
-    if team_tag.lower() not in ['team', 'opponent'] or amount <= 0:
-        await ctx.send("Use: !addpenalty <team/opponent> <penalty value>")
-        return
-    state['penalties'][team_tag.lower()] += amount
+@bot.tree.command(name="addpenalty", description="Add a penalty")
+@app_commands.guild_only()
+async def addpenalty(interaction: discord.Interaction,
+                     team: Literal["team", "opponent"],
+                     amount: app_commands.Range[int, 1]):
+    await interaction.response.defer()
+    state = get_war_state(interaction.guild_id)
+    state['penalties'][team] += amount
     save_war_state()
-    await ctx.send(f"{amount} points penalty added to {team_tag}.")
+    await interaction.followup.send(f"{amount} points penalty added to {team}.")
 
-@bot.command(name="removepenalty", aliases=["rp"])
-async def removepenalty(ctx, team_tag: str, amount: int):
-    state = get_war_state(ctx.guild.id)
-    if team_tag.lower() not in ['team', 'opponent'] or amount <= 0:
-        await ctx.send("Use: !removepenalty <team/opponent> <penalty value>")
-        return
-    team = team_tag.lower()
+@bot.tree.command(name="removepenalty", description="Remove a penalty")
+@app_commands.guild_only()
+async def removepenalty(interaction: discord.Interaction,
+                        team: Literal["team", "opponent"],
+                        amount: app_commands.Range[int, 1]):
+    await interaction.response.defer()
+    state = get_war_state(interaction.guild_id)
     state['penalties'][team] = max(0, state['penalties'][team] - amount)
     save_war_state()
-    await ctx.send(f"Penalty removed. Current penalty: {state['penalties'][team]} points.")
+    await interaction.followup.send(f"Penalty removed. Current penalty: {state['penalties'][team]} points.")
 
-@bot.command(name="setchannel", aliases=["sc"])
-async def setchannel(ctx, channel: discord.TextChannel = None):
-    state = get_war_state(ctx.guild.id)
 
-    if channel is None:
-        channel = ctx.channel
-
+@bot.tree.command(name="setchannel", description="Set the war channel")
+@app_commands.guild_only()
+async def setchannel(interaction: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+    await interaction.response.defer()
+    channel = channel or interaction.channel
+    state = get_war_state(interaction.guild_id)
     state['channel_id'] = channel.id
     save_war_state()
-    await ctx.send(f"Set channel: {channel.mention}.")
+    await interaction.followup.send(f"Set channel: {channel.mention}.")
 
-@bot.command()
-async def obs(ctx):
-    guild_id = ctx.guild.id
-    url = f"{public_url}/index.html?server={guild_id}"
-    await ctx.send(f"Overlay URL: {url}")
+@bot.tree.command(name="obs", description="Overlay URL")
+@app_commands.guild_only()
+async def obs(interaction: discord.Interaction):
+    url = f"{public_url}/index.html?server={interaction.guild_id}"
+    await interaction.response.send_message(f"Overlay URL: {url}")
 
 def get_graph_font(size, bold=False):
     fonts = [
@@ -922,40 +958,30 @@ def create_war_graph(team_tag, opp_tag, diff, bg_img):
     return img.convert("RGB")
 
 
-@bot.command(name="endwar", aliases=["ew"])
-async def endwar(ctx):
-    state = get_war_state(ctx.guild.id)
-    guild_id = ctx.guild.id
+async def finish_war(guild_id, destination):
+    state = get_war_state(guild_id)
+    if not state['results']:
+        await destination.send("No races played yet.")
+        return
 
-    # Ultima pista giocata
-    track_tag = state['results'][-1]['track_tag']
-    bg_img = load_track_bg(track_tag)
-    
+    bg_img = load_track_bg(state['results'][-1]['track_tag'])
     team_tag = state.get('team_tag', "Team A")
-    opp_tag  = state.get('opponent_tag', "Team B")
-
-    team_scores = state['team_scores']
-    opp_scores  = state['opponent_scores']
-
-    raw_team_total = sum(team_scores)
-    raw_opp_total  = sum(opp_scores)
-
-    team_penalty = state['penalties'].get('team', 0)
-    opp_penalty  = state['penalties'].get('opponent', 0)
-
-    total_team = raw_team_total - team_penalty
-    total_opp  = raw_opp_total - opp_penalty
+    opp_tag = state.get('opponent_tag', "Team B")
 
     state['war_active'] = False
     save_war_state()
-    embed = format_summary_embed(ctx.guild.id)
+    embed = format_summary_embed(guild_id)
 
-    team_cum = [sum(team_scores[:i+1]) for i in range(len(team_scores))]
-    opp_cum  = [sum(opp_scores[:i+1]) for i in range(len(opp_scores))]
+    team_scores = state['team_scores']
+    opp_scores = state['opponent_scores']
+    team_cum = [sum(team_scores[:i + 1]) for i in range(len(team_scores))]
+    opp_cum = [sum(opp_scores[:i + 1]) for i in range(len(opp_scores))]
     diff = [t - o for t, o in zip(team_cum, opp_cum)]
-    races = list(range(1, len(team_scores)+1))
 
-    graph_img = create_war_graph(
+    loop = asyncio.get_running_loop()
+    graph_img = await loop.run_in_executor(
+        None,
+        create_war_graph,
         team_tag,
         opp_tag,
         diff,
@@ -966,38 +992,36 @@ async def endwar(ctx):
     graph_img.save(final_buf, format="PNG")
     final_buf.seek(0)
 
-    # Invio Discord
     if summary_messages.get(guild_id):
         try:
             await summary_messages[guild_id].delete()
-        except discord.NotFound:
+        except (discord.NotFound, discord.HTTPException):
             pass
-
     summary_messages[guild_id] = None
 
     embed.set_image(url="attachment://war_summary.png")
-
-    await ctx.send(
-        embed=embed,
-        file=discord.File(
-            final_buf,
-            filename="war_summary.png"
-        )
-    )
+    await destination.send(embed=embed, file=discord.File(final_buf, filename="war_summary.png"))
 
 
-@bot.command()
-async def back(ctx):
-    state = get_war_state(ctx.guild.id)
+@bot.tree.command(name="endwar", description="End the current war")
+@app_commands.guild_only()
+async def endwar(interaction: discord.Interaction):
+    await interaction.response.defer()
+    await finish_war(interaction.guild_id, interaction.followup)
+
+
+@bot.tree.command(name="back", description="Cancel the last race")
+@app_commands.guild_only()
+async def back(interaction: discord.Interaction):
+    await interaction.response.defer()
+    state = get_war_state(interaction.guild_id)
     if state['current_race'] <= 1:
-        await ctx.send("Can't go back if at first race.")
+        await interaction.followup.send("Can't go back if at first race.")
         return
     state['current_race'] -= 1
 
     if state['results']:
-        last_result = state['results'][-1]
-        stats_id = last_result.get('stats_id')
-
+        stats_id = state['results'][-1].get('stats_id')
         if stats_id:
             delete_track_performance(stats_id)
 
@@ -1008,144 +1032,118 @@ async def back(ctx):
         state['tracks'].pop()
     state['current_track'] = None
     save_war_state()
-    await ctx.send(f"Race {state['current_race']} cancelled.")
-    
-@bot.command()
-async def serverlist(ctx):
-    guilds = bot.guilds
-    names = [f"{g.name} ({g.id})" for g in guilds]
-    await ctx.send("\n" + "\n".join(names))
-    
-@bot.command(name="editrace", aliases=["er"])
-async def editrace(ctx, race_number: int, *args):
-    state = get_war_state(ctx.guild.id)
-    if not state['results']:
-        await ctx.send("No races to edit yet.")
-        return
+    await interaction.followup.send(f"Race {state['current_race']} cancelled.")
 
-    if not (1 <= race_number <= state['total_races']):
-        await ctx.send("Invalid race number.")
+
+@bot.tree.command(name="serverlist", description="Server list (owner only)")
+async def serverlist(interaction: discord.Interaction):
+    if not await bot.is_owner(interaction.user):
+        await interaction.response.send_message("Not allowed.", ephemeral=True)
+        return
+    names = [f"{g.name} ({g.id})" for g in bot.guilds]
+    await interaction.response.send_message("\n".join(names), ephemeral=True)
+    
+@bot.tree.command(name="editrace", description="Edit a race (track, placements or both)")
+@app_commands.guild_only()
+@app_commands.describe(race_number="Race number", track="Track tag", placements="Placements, e.g. 1 2 5 8 9 12")
+async def editrace(interaction: discord.Interaction, race_number: app_commands.Range[int, 1],
+                   track: Optional[str] = None, placements: Optional[str] = None):
+    guild_id = interaction.guild_id
+    state = get_war_state(guild_id)
+
+    if not track and not placements:
+        await interaction.response.send_message("Specify at least the track or the placements.", ephemeral=True)
+        return
+    if race_number > len(state['results']):
+        await interaction.response.send_message("Invalid race number.", ephemeral=True)
         return
 
     current_result = state['results'][race_number - 1]
-    
-    track_tag = None
-    placements_raw = args
 
-    if args and args[0].strip().upper() in track_names:
-        track_tag = args[0].strip().upper()
-        placements_raw = args[1:]
+    track_tag = track.strip().upper() if track else current_result.get('track_tag')
+    if track_tag not in track_names:
+        await interaction.response.send_message("Unknown track tag.", ephemeral=True)
+        return
 
-    if track_tag:
-        track = track_tag
-    else:
-        track = current_result.get('track_tag')
-        if not track:
-            await ctx.send("Unknown error.")
+    if placements:
+        try:
+            new_placements = parse_positions(placements)
+        except ValueError:
+            await interaction.response.send_message("Invalid placements.", ephemeral=True)
             return
-
-    if placements_raw:
-        content = " ".join(placements_raw)
-        placements = parse_positions(content)
-        placements = sorted(set(p for p in placements if 1 <= p <= 12))
-
-        if 1 <= len(placements) < 6:
-            all_positions = list(range(12, 0, -1))
-            missing = [p for p in all_positions if p not in placements]
-            completions = missing[:6 - len(placements)]
-            placements += completions
-            placements = sorted(placements)
-
-        if len(placements) != 6 or len(set(placements)) != 6:
-            await ctx.send("Placements needs to be 6 different numbers between 1 and 12.")
+        new_placements = sorted(set(p for p in new_placements if 1 <= p <= 12))
+        if 1 <= len(new_placements) < 6:
+            missing = [p for p in range(12, 0, -1) if p not in new_placements]
+            new_placements = sorted(new_placements + missing[:6 - len(new_placements)])
+        if len(new_placements) != 6:
+            await interaction.response.send_message(
+                "Placements need to be 6 different numbers between 1 and 12.", ephemeral=True)
             return
     else:
-        placements = current_result.get('placements')
-        if not placements:
-            await ctx.send("Unknown error.")
-            return
+        new_placements = current_result['placements']
 
-    team_set = set(placements)
-    opponent_set = set(range(1, 13)) - team_set
+    await interaction.response.defer()
 
-    old_result = state['results'][race_number - 1]
-    stats_id = old_result.get('stats_id')
-
-    team_points = calculate_points(placements)
+    opponent_set = set(range(1, 13)) - set(new_placements)
+    team_points = calculate_points(new_placements)
     opponent_points = calculate_points(opponent_set)
 
+    stats_id = current_result.get('stats_id')
     if stats_id:
-        update_track_performance(
-            stats_id,
-            track,
-            team_points - opponent_points,
-            placements
-        )
+        update_track_performance(stats_id, track_tag, team_points - opponent_points, new_placements)
     else:
-        stats_id = save_track_performance(
-            ctx.guild.id,
-            track,
-            team_points - opponent_points,
-            placements
-        )
+        stats_id = save_track_performance(guild_id, track_tag, team_points - opponent_points, new_placements)
 
     state['results'][race_number - 1] = {
         'race': race_number,
-        'track_tag': track,
-        'track_name': track_names[track],
+        'track_tag': track_tag,
+        'track_name': track_names[track_tag],
         'team_points': team_points,
         'opponent_points': opponent_points,
-        'placements': placements,
+        'placements': new_placements,
         'stats_id': stats_id
     }
-
     state['team_scores'][race_number - 1] = team_points
     state['opponent_scores'][race_number - 1] = opponent_points
 
-    if 'tracks' not in state:
-        state['tracks'] = []
-
-    if len(state['tracks']) >= race_number:
-        state['tracks'][race_number - 1] = track
-    else:
-        while len(state['tracks']) < race_number - 1:
-            state['tracks'].append(None)
-        state['tracks'].append(track)
+    while len(state['tracks']) < race_number:
+        state['tracks'].append(None)
+    state['tracks'][race_number - 1] = track_tag
 
     save_war_state()
 
-    guild_id = ctx.guild.id
+    if not state['war_active']:
+        await finish_war(guild_id, interaction.followup)
+        return
+
     if summary_messages.get(guild_id):
         try:
             await summary_messages[guild_id].delete()
-        except discord.NotFound:
+        except (discord.NotFound, discord.HTTPException):
             pass
 
-    if not state['war_active']:
-        await endwar(ctx)
-        return
-
     embed = format_summary_embed(guild_id)
-    summary_messages[guild_id] = await ctx.send(embed=embed)
-    await ctx.send(f"Race number {race_number} updated.")
+    summary_messages[guild_id] = await interaction.channel.send(embed=embed)
+    await interaction.followup.send(f"Race number {race_number} updated.")
 
-@bot.command(name="trackstats", aliases=["ts"])
-async def trackstats(ctx, track_tag: str = None):
+@bot.tree.command(name="trackstats", description="Stats for a track, or the ranking of all tracks")
+@app_commands.guild_only()
+async def trackstats(interaction: discord.Interaction, track_tag: Optional[str] = None):
     if not track_tag:
-        await show_track_ranking(ctx)
+        await show_track_ranking(interaction)
         return
 
     track_tag = track_tag.upper()
 
     if track_tag not in track_names:
-        await ctx.send("Unknown track tag.")
+        await interaction.response.send_message("Unknown track tag.")
         return
 
     normalized = normalize_track_tag(track_tag)
-    performances = get_track_performances(ctx.guild.id, normalized)
+    performances = get_track_performances(interaction.guild.id, normalized)
 
     if not performances:
-        await ctx.send(f"No stats available for **{track_names[track_tag]}**.")
+        await interaction.response.send_message(f"No stats available for **{track_names[track_tag]}**.")
         return
 
     diffs = [p["diff"] for p in performances]
@@ -1189,10 +1187,10 @@ async def trackstats(ctx, track_tag: str = None):
 
     embed.description = summary
 
-    await ctx.send(embed=embed)
+    await interaction.response.send_message(embed=embed)
 
 
-async def show_track_ranking(ctx):
+async def show_track_ranking(interaction: discord.Interaction):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
 
@@ -1201,13 +1199,13 @@ async def show_track_ranking(ctx):
         FROM performances
         WHERE guild_id = ?
         ORDER BY timestamp DESC
-    """, (ctx.guild.id,))
+    """, (interaction.guild.id,))
 
     rows = cursor.fetchall()
     conn.close()
 
     if not rows:
-        await ctx.send("No track statistics available yet.")
+        await interaction.response.send_message("No track statistics available yet.")
         return
 
     track_data = {}
@@ -1240,7 +1238,7 @@ async def show_track_ranking(ctx):
         color=EMBED_COLOR
     )
 
-    await ctx.send(embed=embed)
+    await interaction.response.send_message(embed=embed)
 
 def format_summary_embed(guild_id):
     state = get_war_state(guild_id)
@@ -1298,9 +1296,102 @@ def format_summary_embed(guild_id):
         summary += f"  T: **{draws}**"
     embed.add_field(name="Stats", value=summary, inline=False)
 
-    embed.set_footer(text="Kiwi by marionee - 1.3.1",)
+    embed.set_footer(text="Kiwi by marionee - 1.6.0",)
     return embed
 
+
+@bot.tree.command(name="activewars", description="Show all active wars (restricted)")
+async def activewars(interaction: discord.Interaction):
+
+    if interaction.user.id != 834128119048044634:
+        await interaction.response.send_message(
+            "Not allowed.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+
+    active_wars = []
+
+    for guild in bot.guilds:
+        state = war_states.get(guild.id)
+
+        if not state or not state.get("war_active", False):
+            continue
+
+        team_tag = state.get("team_tag") or "?"
+        opponent_tag = state.get("opponent_tag") or "?"
+
+        current_race = state.get("current_race", 1)
+        total_races = state.get("total_races", 12)
+
+        current_track = state.get("current_track")
+
+        if current_track:
+            track = track_names.get(current_track, current_track)
+            race_info = f"Race {current_race}/{total_races}\n{track}"
+        else:
+            race_info = (
+                f"Race {current_race}/{total_races}\n"
+                "Waiting for track selection"
+            )
+
+        team_score = (
+            sum(state.get("team_scores", []))
+            - state.get("penalties", {}).get("team", 0)
+        )
+
+        opponent_score = (
+            sum(state.get("opponent_scores", []))
+            - state.get("penalties", {}).get("opponent", 0)
+        )
+
+        active_wars.append({
+            "guild": guild.name,
+            "team": team_tag,
+            "opponent": opponent_tag,
+            "race": race_info,
+            "score": f"{team_score} - {opponent_score}"
+        })
+
+    if not active_wars:
+        await interaction.followup.send(
+            "No active wars found.",
+            ephemeral=True
+        )
+        return
+
+    embeds = []
+
+    for i in range(0, len(active_wars), 10):
+
+        embed = discord.Embed(
+            title="Active Wars",
+            color=EMBED_COLOR
+        )
+
+        for war in active_wars[i:i + 10]:
+            embed.add_field(
+                name=f"- {war['guild']}",
+                value=(
+                    f"**Matchup:** `{war['team']}` vs `{war['opponent']}`\n"
+                    f"**Race:** {war['race']}\n"
+                    f"**Score:** `{war['score']}`"
+                ),
+                inline=False
+            )
+
+        embed.set_footer(
+            text=f"Active wars: {len(active_wars)}"
+        )
+
+        embeds.append(embed)
+
+    await interaction.followup.send(
+        embeds=embeds,
+        ephemeral=True
+    )
 
 
 @bot.event
@@ -1308,22 +1399,18 @@ async def on_message(message):
     
     if message.author.id == 1388648962193494287 or not message.guild:
         return
+
+    if not message.author.bot and await warn_old_command(message):
+        return
     
     guild_id = message.guild.id
     state = get_war_state(guild_id)
-    
-    if message.content.lower() == "pardopippa":
-        await message.channel.send("pardopippa")
         
     if state.get('channel_id') and message.channel.id != state['channel_id']:
         return
 
     content = message.content.strip()
-    if content.startswith('!'):
-        await bot.process_commands(message)
-        return
-
-    tag = message.content.strip().upper()
+    tag = content.upper()
     if tag in track_names and state['war_active']:
         state['current_track'] = tag
 
@@ -1345,7 +1432,10 @@ async def on_message(message):
         return
 
     if state['war_active']:
-        placements = parse_positions(content)
+        try:
+            placements = parse_positions(content)
+        except ValueError:
+            return
         if 1 <= len(placements) < 6:
             all_pos = list(range(12, 0, -1))
             missing = [p for p in all_pos if p not in placements]
@@ -1398,15 +1488,457 @@ async def on_message(message):
                 save_war_state()
             else:
                 save_war_state()
-                await endwar(message.channel)
+                await finish_war(guild_id, message.channel)
                 return
 
             embed = format_summary_embed(guild_id)
             summary_messages[guild_id] = await message.channel.send(embed=embed)
             return
-            
 
-    await bot.process_commands(message)
+from collections import defaultdict
+from datetime import datetime
+try:
+    from zoneinfo import ZoneInfo, available_timezones
+except ImportError:
+    from backports.zoneinfo import ZoneInfo, available_timezones
+from discord.ext import tasks
+
+MAX_TIMES = 10
+DEFAULT_TIMEZONE = "Europe/Rome"
+OWNER_ID = 834128119048044634  # the only user allowed to use /warplanning-set
+AUTO_PATH = "planning_auto.json"
+TIMEZONES_PATH = "planning_timezones.json"
+PLANNING_STATUSES = {
+    "✅": "Can",
+    "❕": "Can sub",
+    "❔": "Not sure",
+    "❌": "Can't",
+}
+planning_locks = defaultdict(asyncio.Lock)
+
+PLANNING_SECTIONS = {status: f"{status} {name}" for status, name in PLANNING_STATUSES.items()}
+PLANNING_SECTIONS["dropped"] = "❌ Dropped"
+
+
+def read_planning_embed(embed):
+    """Read hour and lists straight from the message. None if it's not a planning."""
+    match = re.fullmatch(r"War (\d{1,2})(?: \(\+\d\))?", embed.title or "")
+    if not match:
+        return None
+
+    lists = {}
+    for field in embed.fields:
+        header = field.name.rsplit(" (", 1)[0]
+        for status, name in PLANNING_SECTIONS.items():
+            if name == header:
+                lists[status] = [int(i) for i in re.findall(r"<@!?(\d+)>", field.value)]
+
+    return int(match.group(1)), lists
+
+
+def update_answer(lists, user_id, choice):
+    current = next((s for s, users in lists.items() if user_id in users), None)
+
+    if choice == "❌" and current in ("✅", "❕", "dropped"):
+        choice = "dropped"
+
+    if choice == current:
+        return
+
+    if current:
+        lists[current].remove(user_id)
+    lists.setdefault(choice, []).append(user_id)
+
+
+def build_planning_embed(hour, lists=None, thread_id=None):
+    lists = lists or {}
+
+    available = len(lists.get("✅", [])) + len(lists.get("❕", []))
+    title = f"War {hour}"
+    if 3 <= available < 6:
+        title += f" (+{6 - available})"
+
+    description = f"Thread: <#{thread_id}>" if thread_id else None
+    embed = discord.Embed(title=title, description=description, color=EMBED_COLOR)
+
+    for status, header in PLANNING_SECTIONS.items():
+        users = lists.get(status, [])
+        if not users:
+            continue  
+        value = ", ".join(f"<@{user_id}>" for user_id in users)
+        embed.add_field(name=f"{header} ({len(users)})", value=value[:1024], inline=False)
+
+    return embed
+
+
+def read_thread_id(embed):
+    match = re.search(r"<#(\d+)>", embed.description or "")
+    return int(match.group(1)) if match else None
+
+
+async def update_thread(msg, hour, lists, thread_id, user_id, choice):
+    """Create the thread at 6 can/sub, then add newcomers. Return the thread id."""
+    available = lists.get("✅", []) + lists.get("❕", [])
+    thread = None
+
+    try:
+        if thread_id:
+            try:
+                thread = bot.get_channel(thread_id) or await bot.fetch_channel(thread_id)
+            except discord.NotFound:
+                thread_id = None  
+
+        if thread:
+            if choice not in ("✅", "❕") or user_id not in available:
+                return thread_id
+            if thread.archived:
+                await thread.edit(archived=False)
+            to_add = [user_id]
+        elif len(available) >= 6:
+            thread = await msg.channel.create_thread(
+                name=f"War {hour}",
+                type=discord.ChannelType.private_thread,
+                auto_archive_duration=1440)
+            # lets /makelineup find the planning again
+            await thread.send(f"Planning: {msg.jump_url}")
+            to_add = available
+        else:
+            return thread_id
+
+        for uid in to_add:
+            try:
+                await thread.add_user(discord.Object(id=uid))
+            except discord.HTTPException:
+                await send_error_to_channel(traceback.format_exc())
+        return thread.id
+
+    except (discord.HTTPException, AttributeError):
+        await send_error_to_channel(traceback.format_exc())
+        return thread.id if thread else thread_id
+
+
+async def apply_answer(msg, data, user_id, choice):
+    """Update lists, thread and embed. Call it while holding the message lock."""
+    hour, lists = data
+    update_answer(lists, user_id, choice)
+    thread_id = await update_thread(
+        msg, hour, lists, read_thread_id(msg.embeds[0]), user_id, choice)
+    await msg.edit(embed=build_planning_embed(hour, lists, thread_id))
+
+
+def parse_hours(text):
+    """'20 21 22' -> [20, 21, 22]. None if invalid."""
+    tokens = [t for t in re.split(r"[\s,]+", text.strip()) if t]
+    if not tokens or not all(t.isdecimal() and 0 <= int(t) <= 23 for t in tokens):
+        return None
+    hours = list(dict.fromkeys(int(t) for t in tokens)) 
+    return hours if len(hours) <= MAX_TIMES else None
+
+
+def parse_roles(text, interaction):
+    """'@A @B' -> ([ids], None), or (None, error message)."""
+    if not text:
+        return [], None
+    if re.sub(r"<@&\d+>|[\s,]", "", text):
+        return None, "Invalid roles. Mention them, e.g. `@Team1 @Team2`."
+
+    ids = list(dict.fromkeys(int(i) for i in re.findall(r"<@&(\d+)>", text)))
+    can_ping_all = interaction.channel.permissions_for(interaction.user).mention_everyone
+    for role_id in ids:
+        role = interaction.guild.get_role(role_id)
+        if role is None or role.is_default():
+            return None, "Unknown role."
+        if not role.mentionable and not can_ping_all:
+            return None, f"You're not allowed to ping {role.name}."
+    return ids, None
+
+
+async def post_planning(channel, hours, role_ids=()):
+    for hour in hours:
+        msg = await channel.send(embed=build_planning_embed(hour))
+        for emoji in PLANNING_STATUSES:
+            await msg.add_reaction(emoji)
+
+    if role_ids: 
+        await channel.send(
+            " ".join(f"<@&{role_id}>" for role_id in role_ids),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=False,
+                roles=[discord.Object(id=role_id) for role_id in role_ids]))
+
+@bot.tree.command(name="warplanning-create", description="6v6 availability")
+@app_commands.guild_only()
+@app_commands.describe(times="War hours separated by spaces, e.g. 20 21 22",
+                       roles="Roles to ping, e.g. @Member @Trial")
+async def warplanning_create(interaction: discord.Interaction, times: str,
+                             roles: Optional[str] = None):
+    hours = parse_hours(times)
+    if hours is None:
+        await interaction.response.send_message(
+            "Invalid times. Example: `20 21 22`", ephemeral=True)
+        return
+
+    role_ids, error = parse_roles(roles, interaction)
+    if error:
+        await interaction.response.send_message(error, ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        await post_planning(interaction.channel, hours, role_ids)
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "Missing permissions in this channel.", ephemeral=True)
+        return
+    await interaction.followup.send("Planning created.", ephemeral=True)
+
+
+def load_auto():
+    if not os.path.exists(AUTO_PATH):
+        return {}
+    with open(AUTO_PATH) as f:
+        return json.load(f)
+
+
+def save_auto(config):
+    with open(AUTO_PATH, "w") as f:
+        json.dump(config, f)
+
+
+def load_timezones():
+    if not os.path.exists(TIMEZONES_PATH):
+        return {}
+    with open(TIMEZONES_PATH) as f:
+        return json.load(f)
+
+
+def channel_timezone(channel_id):
+    return ZoneInfo(load_timezones().get(str(channel_id), DEFAULT_TIMEZONE))
+
+
+@bot.tree.command(name="autoplanning-timezone", description="Set the automatic planning timezone for this channel")
+@app_commands.guild_only()
+@app_commands.describe(timezone="e.g. Europe/London, America/New_York, Asia/Tokyo")
+async def autoplanning_timezone(interaction: discord.Interaction, timezone: str):
+    if timezone not in available_timezones():
+        await interaction.response.send_message(
+            "Unknown timezone. Pick one from the suggestions.", ephemeral=True)
+        return
+
+    timezones = load_timezones()
+    timezones[str(interaction.channel_id)] = timezone
+    with open(TIMEZONES_PATH, "w") as f:
+        json.dump(timezones, f)
+
+    now = datetime.now(ZoneInfo(timezone))
+    config = load_auto()
+    entry = config.get(str(interaction.channel_id))
+    if entry and now.hour >= entry["post_at"]:
+        entry["last_run"] = str(now.date())
+        save_auto(config)
+
+    await interaction.response.send_message(
+        f"Timezone for this channel set to `{timezone}` (now {now:%H:%M}).")
+
+
+@autoplanning_timezone.autocomplete("timezone")
+async def timezone_autocomplete(interaction: discord.Interaction, current: str):
+    query = current.lower().replace(" ", "_")
+    matches = sorted(tz for tz in available_timezones() if query in tz.lower())
+    return [app_commands.Choice(name=tz, value=tz) for tz in matches[:25]]
+
+
+@bot.tree.command(name="autoplanning-setup", description="Setup an automatic planning in this channel")
+@app_commands.guild_only()
+@app_commands.describe(time="Hour to post them, e.g. 06 (Use /autoplanning-timezone to set timezone, default is Italian)", times="War hours, e.g. 20 21 22", roles="Roles to ping, e.g. @Member @Trial")
+async def autoplanning_setup(interaction: discord.Interaction, time: str, times: str,
+                             roles: Optional[str] = None):
+    post_at = parse_hours(time)
+    hours = parse_hours(times)
+    if post_at is None or len(post_at) != 1 or hours is None:
+        await interaction.response.send_message(
+            "Invalid format. Example: time `06`, times `20 21 22`", ephemeral=True)
+        return
+
+    role_ids, error = parse_roles(roles, interaction)
+    if error:
+        await interaction.response.send_message(error, ephemeral=True)
+        return
+
+    timezone = channel_timezone(interaction.channel_id)
+    now = datetime.now(timezone)
+    config = load_auto()
+    config[str(interaction.channel_id)] = {
+        "post_at": post_at[0],
+        "hours": hours,
+        "roles": role_ids,
+        "last_run": str(now.date()) if now.hour >= post_at[0] else None,
+    }
+    save_auto(config)
+
+    listing = ", ".join(f"{h:02d}" for h in hours)
+    await interaction.response.send_message(
+        f"Every day at {post_at[0]:02d}:00 ({timezone.key}) planning will be posted for {listing} here.")
+
+
+@bot.tree.command(name="autoplanning-stop", description="Disable automatic planning in this channel")
+@app_commands.guild_only()
+async def autoplanning_stop(interaction: discord.Interaction):
+    config = load_auto()
+    if config.pop(str(interaction.channel_id), None) is None:
+        await interaction.response.send_message("Automatic planning is not enabled here.", ephemeral=True)
+        return
+    save_auto(config)
+    await interaction.response.send_message("Automatic planning has been disabled.")
+
+
+@tasks.loop(seconds=30)
+async def auto_planning_loop():
+    for channel_id, entry in list(load_auto().items()):
+        now = datetime.now(channel_timezone(channel_id))
+        today = str(now.date())
+        if now.hour != entry["post_at"] or entry["last_run"] == today:
+            continue
+
+        config = load_auto()
+        if channel_id not in config:
+            continue
+        config[channel_id]["last_run"] = today
+        save_auto(config)
+
+        try:
+            channel = (bot.get_channel(int(channel_id))
+                       or await bot.fetch_channel(int(channel_id)))
+            await post_planning(channel, entry["hours"], entry.get("roles", []))
+        except Exception:
+            await send_error_to_channel(traceback.format_exc())
+
+
+@bot.listen("on_ready")
+async def start_auto_planning():
+    if not auto_planning_loop.is_running():
+        auto_planning_loop.start()
+
+
+@bot.listen()
+async def on_raw_reaction_add(payload):
+    emoji = str(payload.emoji)
+    if payload.user_id == bot.user.id or emoji not in PLANNING_STATUSES:
+        return
+    if payload.member is None or payload.member.bot:
+        return
+
+    async with planning_locks[payload.message_id]:
+        channel = (bot.get_channel(payload.channel_id)
+                   or await bot.fetch_channel(payload.channel_id))
+        msg = await channel.fetch_message(payload.message_id)
+
+        if msg.author.id != bot.user.id or not msg.embeds:
+            return
+        data = read_planning_embed(msg.embeds[0])
+        if data is None:
+            return
+
+        await apply_answer(msg, data, payload.user_id, emoji)
+
+        try:
+            await msg.remove_reaction(payload.emoji, payload.member)
+        except discord.Forbidden:
+            pass  
+
+
+async def find_planning(thread):
+    """The planning message the thread comes from, or None."""
+    async for m in thread.history(limit=10, oldest_first=True):
+        match = re.search(r"/channels/\d+/(\d+)/(\d+)", m.content)
+        if m.author.id == bot.user.id and m.content.startswith("Planning:") and match:
+            channel_id, message_id = map(int, match.groups())
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            return await channel.fetch_message(message_id)
+    return None
+
+
+def lineup_text(hour, lists, team, host, minutes):
+    can = lists.get("✅", [])
+    subs = can[6:] + lists.get("❕", []) 
+
+    lines = [f"Lu {hour} {team}", ""]
+    lines += [f"<@{u}>" for u in can[:6]]
+    if subs:
+        lines += ["", "Sub:"] + [f"<@{u}>" for u in subs]
+    lines += ["", f"Host {host} Op :{minutes:02d}"]
+    return "\n".join(lines)
+
+
+@bot.tree.command(name="makelineup", description="Create the lineup (use it in the war thread)")
+@app_commands.guild_only()
+@app_commands.rename(open_minute="open")
+@app_commands.describe(channel="Where to post the lineup", team="Opponent team",
+                       host="Who hosts", open_minute="Minute the room opens, e.g. 00")
+async def makelineup(interaction: discord.Interaction, channel: discord.TextChannel,
+                     team: str, host: str, open_minute: app_commands.Range[int, 0, 59]):
+    if not isinstance(interaction.channel, discord.Thread):
+        await interaction.response.send_message(
+            "Error: use this command in the war thread.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        msg = await find_planning(interaction.channel)
+        data = read_planning_embed(msg.embeds[0]) if msg and msg.embeds else None
+        if data is None:
+            await interaction.followup.send(
+                "Error: this thread doesn't come from a planning.", ephemeral=True)
+            return
+
+        hour, lists = data
+        text = lineup_text(hour, lists, team, host, open_minute)
+        await channel.send(text, allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False))
+    except discord.NotFound:
+        await interaction.followup.send("Error: the planning no longer exists.", ephemeral=True)
+        return
+    except discord.Forbidden:
+        await interaction.followup.send("Missing permissions.", ephemeral=True)
+        return
+
+    await interaction.followup.send(f"Lineup posted in {channel.mention}.", ephemeral=True)
+
+
+@bot.tree.command(name="warplanning-set", description="Add someone to a planning (restricted)")
+@app_commands.guild_only()
+@app_commands.describe(member="Who to add", hour="War hour of the planning", status="Availability")
+async def warplanning_set(interaction: discord.Interaction, member: discord.Member,
+                          hour: app_commands.Range[int, 0, 23],
+                          status: Literal["can", "can sub", "not sure", "can't"]):
+    if interaction.user.id != OWNER_ID:
+        await interaction.response.send_message("Not allowed.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    emoji = {"can": "✅", "can sub": "❕", "not sure": "❔", "can't": "❌"}[status]
+
+    try:
+        async for found in interaction.channel.history(limit=200):
+            if found.author.id != bot.user.id or not found.embeds:
+                continue
+            data = read_planning_embed(found.embeds[0])
+            if data is None or data[0] != hour:
+                continue
+
+            async with planning_locks[found.id]:
+                msg = await interaction.channel.fetch_message(found.id)
+                await apply_answer(msg, read_planning_embed(msg.embeds[0]), member.id, emoji)
+
+            await interaction.followup.send(
+                f"{member.mention} set as {status} for War {hour}.", ephemeral=True)
+            return
+    except discord.Forbidden:
+        await interaction.followup.send("Missing permissions.", ephemeral=True)
+        return
+
+    await interaction.followup.send(
+        f"No planning for War {hour} found in this channel.", ephemeral=True)
 
 def run_flask():
     app.run(host="0.0.0.0", port=13047)  
