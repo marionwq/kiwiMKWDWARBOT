@@ -638,6 +638,9 @@ async def warstart(interaction: discord.Interaction, team_tag: str, opponent_tag
     if not team_tag or not opponent_tag:
         await interaction.response.send_message("Use: /warstart <your_tag> <opponent_tag>", ephemeral=True)
         return
+
+    await interaction.response.defer()
+        
     state = get_war_state(interaction.guild.id)
     state.update({
         'current_race': 1,
@@ -655,7 +658,7 @@ async def warstart(interaction: discord.Interaction, team_tag: str, opponent_tag
     summary_messages[interaction.guild.id] = None
     db.reference(f'/server/{interaction.guild.id}').delete()
     save_war_state()
-    await interaction.response.send_message(f"War started: `{team_tag}` vs `{opponent_tag}` in {interaction.channel.mention}!")
+    await interaction.followup.send(f"War started: `{team_tag}` vs `{opponent_tag}` in {interaction.channel.mention}!")
 
 @bot.tree.command(name="addpenalty", description="Add a penalty")
 @app_commands.guild_only()
